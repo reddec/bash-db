@@ -14,7 +14,9 @@ get () {
 
    db=$1;
    key=$(echo -n "$2" | base64 -w 0);
-   sed -nr "s/^$key\ (.*$)/\1/p" $db | base64 -d
+   # Match the key literally; base64 output can contain / + =, which break
+   # a sed s/// expression. awk's index() is a plain substring test.
+   awk -v k="$key" 'index($0, k " ") == 1 { sub(/^[^ ]* /, ""); print; exit }' "$db" | base64 -d
 }
 
 # List all keys
@@ -68,8 +70,11 @@ put () {
       #Insert
       echo "$key $value" >> $db
    else
-      #Replace
-      sed -ir "s/^$key\ .*/$key $value/g" $db
+      #Replace. awk matches the key literally, so base64 containing
+      #"/", "+" or "=" can not break a sed s/// expression.
+      awk -v k="$key" -v v="$value" \
+         'index($0, k " ") == 1 { print k " " v; next } { print }' \
+         "$db" > "$db.tmp" && mv "$db.tmp" "$db"
    fi;
 }
 
@@ -87,7 +92,7 @@ delete () {
 
    db=$1;
    key=$(echo -n "$2" | base64 -w 0);
-   sed -ri "/^"$key"\ .*/d" "$db"
+   awk -v k="$key" 'index($0, k " ") == 1 { next } { print }' "$db" > "$db.tmp" && mv "$db.tmp" "$db"
 }
 
 help () {
