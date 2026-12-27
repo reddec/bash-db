@@ -16,7 +16,7 @@ get () {
    key=$(echo -n "$2" | base64 -w 0);
    # Match the key literally; base64 output can contain / + =, which break
    # a sed s/// expression. awk's index() is a plain substring test.
-   awk -v k="$key" 'index($0, k " ") == 1 { sub(/^[^ ]* /, ""); print; exit }' "$db" | base64 -d
+   awk -v k="$key" 'index($0, k " ") == 1 { sub(/^[^ ]* /, ""); print; exit }' < "$db" | base64 -d
 }
 
 # List all keys
@@ -41,6 +41,29 @@ last () {
 
    db=$1;
    sed -nr "\$s/(.*)\ (.*$)/\2/p;d" $db | base64 -d
+}
+
+# Give the second file the permissions and owner of the first.
+copy_attributes () {
+   cp --attributes-only --preserve=mode,ownership "$1" "$2" 2>/dev/null ||
+      # BusyBox cp does not have these options. Only root can change the owner.
+      { { chown "$(stat -Lc %u:%g "$1")" "$2" 2>/dev/null ||
+         chgrp "$(stat -Lc %g "$1")" "$2"; } &&
+         chmod "$(stat -Lc %a "$1")" "$2"; }
+}
+
+# Run awk with the given arguments on the database ($db) and save the result.
+# The new file is private until it has the permissions and owner of the old one.
+rewrite () {
+   tmp=$(mktemp "$db.XXXXXX") || return 1
+   # awk takes a file name with "=" for a variable, so use stdin.
+   if ! { awk "$@" < "$db" > "$tmp" &&
+      copy_attributes "$db" "$tmp" &&
+      mv -f "$tmp" "$db"; };
+   then
+      rm -f "$tmp"
+      return 1
+   fi
 }
 
 # Put or updated record
@@ -72,9 +95,8 @@ put () {
    else
       #Replace. awk matches the key literally, so base64 containing
       #"/", "+" or "=" can not break a sed s/// expression.
-      awk -v k="$key" -v v="$value" \
-         'index($0, k " ") == 1 { print k " " v; next } { print }' \
-         "$db" > "$db.tmp" && mv "$db.tmp" "$db"
+      rewrite -v k="$key" -v v="$value" \
+         'index($0, k " ") == 1 { print k " " v; next } { print }'
    fi;
 }
 
@@ -92,7 +114,7 @@ delete () {
 
    db=$1;
    key=$(echo -n "$2" | base64 -w 0);
-   awk -v k="$key" 'index($0, k " ") == 1 { next } { print }' "$db" > "$db.tmp" && mv "$db.tmp" "$db"
+   rewrite -v k="$key" 'index($0, k " ") == 1 { next } { print }'
 }
 
 help () {
